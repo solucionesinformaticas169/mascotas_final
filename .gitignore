@@ -1,0 +1,6 @@
+ttn-firebase-webhook/node_modules/
+ttn-firebase-webhook/.env
+ttn-firebase-webhook/serviceAccountKey.json
+ttn-firebase-webhook/*.log
+ttn-firebase-webhook/.vercel/
+ttn-firebase-webhook/.DS_Store
