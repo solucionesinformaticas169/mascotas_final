@@ -10,6 +10,7 @@ app.use(express.json({ limit: "1mb" }));
 const port = Number(process.env.PORT || 3001);
 const dbUrl = process.env.FIREBASE_DATABASE_URL;
 const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 const webhookToken = process.env.TTN_WEBHOOK_TOKEN || "";
 const allowLegacySessionCurrent =
   String(process.env.ALLOW_LEGACY_SESSION_CURRENT || "true").toLowerCase() === "true";
@@ -18,16 +19,7 @@ if (!dbUrl) {
   throw new Error("Falta FIREBASE_DATABASE_URL en el archivo .env");
 }
 
-if (!serviceAccountPath) {
-  throw new Error("Falta FIREBASE_SERVICE_ACCOUNT_PATH en el archivo .env");
-}
-
-const resolvedServiceAccountPath = path.resolve(__dirname, serviceAccountPath);
-if (!fs.existsSync(resolvedServiceAccountPath)) {
-  throw new Error(`No existe el service account en: ${resolvedServiceAccountPath}`);
-}
-
-const serviceAccount = require(resolvedServiceAccountPath);
+const serviceAccount = loadServiceAccount();
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
@@ -38,6 +30,103 @@ const db = admin.database();
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "ttn-firebase-webhook" });
+});
+
+app.post("/sessions/start", async (req, res) => {
+  try {
+    const collarId = cleanString(req.body?.collarId);
+    const sessionId = cleanString(req.body?.sessionId);
+    const startedBy = cleanString(req.body?.startedBy) || "app";
+
+    if (!collarId || !sessionId) {
+      return res.status(400).json({ ok: false, error: "missing collarId or sessionId" });
+    }
+
+    const nowMs = Date.now();
+    const activeSnap = await db
+      .ref(`collares/${collarId}/sessions`)
+      .orderByChild("status")
+      .equalTo("active")
+      .get();
+
+    const updates = {};
+    if (activeSnap.exists()) {
+      activeSnap.forEach((child) => {
+        if (child.key === sessionId) {
+          return;
+        }
+
+        updates[`collares/${collarId}/sessions/${child.key}/status`] = "finished";
+        updates[`collares/${collarId}/sessions/${child.key}/endedAt`] =
+          child.child("endedAt").exists() ? child.child("endedAt").val() : nowMs;
+      });
+    }
+
+    updates[`collares/${collarId}/sessions/${sessionId}/sessionId`] = sessionId;
+    updates[`collares/${collarId}/sessions/${sessionId}/startedAt`] = nowMs;
+    updates[`collares/${collarId}/sessions/${sessionId}/startedBy`] = startedBy;
+    updates[`collares/${collarId}/sessions/${sessionId}/status`] = "active";
+    updates[`collares/${collarId}/current`] = {
+      active: true,
+      by: startedBy,
+      sessionId,
+      ts: nowMs,
+    };
+
+    await db.ref().update(updates);
+
+    return res.json({
+      ok: true,
+      collarId,
+      sessionId,
+      startedBy,
+      closedSessions: activeSnap.exists()
+        ? Object.keys(activeSnap.val()).filter((key) => key !== sessionId)
+        : [],
+    });
+  } catch (error) {
+    console.error("Start session error:", error);
+    return res.status(500).json({
+      ok: false,
+      error: error.message || "internal error",
+    });
+  }
+});
+
+app.post("/sessions/finish", async (req, res) => {
+  try {
+    const collarId = cleanString(req.body?.collarId);
+    const sessionId = cleanString(req.body?.sessionId);
+
+    if (!collarId || !sessionId) {
+      return res.status(400).json({ ok: false, error: "missing collarId or sessionId" });
+    }
+
+    const nowMs = Date.now();
+    const updates = {
+      [`collares/${collarId}/sessions/${sessionId}/status`]: "finished",
+      [`collares/${collarId}/sessions/${sessionId}/endedAt`]: nowMs,
+    };
+
+    const currentSnap = await db.ref(`collares/${collarId}/current`).get();
+    if (currentSnap.exists() && String(currentSnap.val()?.sessionId || "") === sessionId) {
+      updates[`collares/${collarId}/current`] = null;
+    }
+
+    await db.ref().update(updates);
+
+    return res.json({
+      ok: true,
+      collarId,
+      sessionId,
+    });
+  } catch (error) {
+    console.error("Finish session error:", error);
+    return res.status(500).json({
+      ok: false,
+      error: error.message || "internal error",
+    });
+  }
 });
 
 app.post("/ttnUplink", async (req, res) => {
@@ -182,4 +271,29 @@ function toNumber(value) {
 function toInteger(value) {
   const parsed = toNumber(value);
   return Number.isFinite(parsed) ? Math.round(parsed) : NaN;
+}
+
+function cleanString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
+function loadServiceAccount() {
+  if (serviceAccountJson && serviceAccountJson.trim()) {
+    try {
+      return JSON.parse(serviceAccountJson);
+    } catch (error) {
+      throw new Error(`FIREBASE_SERVICE_ACCOUNT_JSON no es un JSON valido: ${error.message}`);
+    }
+  }
+
+  if (!serviceAccountPath) {
+    throw new Error("Falta FIREBASE_SERVICE_ACCOUNT_PATH o FIREBASE_SERVICE_ACCOUNT_JSON");
+  }
+
+  const resolvedServiceAccountPath = path.resolve(__dirname, serviceAccountPath);
+  if (!fs.existsSync(resolvedServiceAccountPath)) {
+    throw new Error(`No existe el service account en: ${resolvedServiceAccountPath}`);
+  }
+
+  return require(resolvedServiceAccountPath);
 }
