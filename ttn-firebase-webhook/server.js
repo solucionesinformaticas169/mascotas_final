@@ -43,23 +43,20 @@ app.post("/sessions/start", async (req, res) => {
     }
 
     const nowMs = Date.now();
-    const activeSnap = await db
-      .ref(`collares/${collarId}/sessions`)
-      .orderByChild("status")
-      .equalTo("active")
-      .get();
+    const sessionsSnap = await db.ref(`collares/${collarId}/sessions`).get();
+    const sessions = sessionsSnap.exists() ? sessionsSnap.val() || {} : {};
+    const activeSessionIds = Object.keys(sessions)
+      .filter((key) => sessions[key] && sessions[key].status === "active");
 
     const updates = {};
-    if (activeSnap.exists()) {
-      activeSnap.forEach((child) => {
-        if (child.key === sessionId) {
-          return;
-        }
+    for (const activeSessionId of activeSessionIds) {
+      if (activeSessionId === sessionId) {
+        continue;
+      }
 
-        updates[`collares/${collarId}/sessions/${child.key}/status`] = "finished";
-        updates[`collares/${collarId}/sessions/${child.key}/endedAt`] =
-          child.child("endedAt").exists() ? child.child("endedAt").val() : nowMs;
-      });
+      updates[`collares/${collarId}/sessions/${activeSessionId}/status`] = "finished";
+      updates[`collares/${collarId}/sessions/${activeSessionId}/endedAt`] =
+        sessions[activeSessionId].endedAt ?? nowMs;
     }
 
     updates[`collares/${collarId}/sessions/${sessionId}/sessionId`] = sessionId;
@@ -80,9 +77,7 @@ app.post("/sessions/start", async (req, res) => {
       collarId,
       sessionId,
       startedBy,
-      closedSessions: activeSnap.exists()
-        ? Object.keys(activeSnap.val()).filter((key) => key !== sessionId)
-        : [],
+      closedSessions: activeSessionIds.filter((key) => key !== sessionId),
     });
   } catch (error) {
     console.error("Start session error:", error);
