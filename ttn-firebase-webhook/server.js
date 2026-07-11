@@ -168,6 +168,20 @@ app.post("/ttnUplink", async (req, res) => {
 
     const sessionId = String(current.sessionId);
     const ts = extractTimestamp(payload);
+    const currentTs = toInteger(current.ts);
+    if (Number.isFinite(currentTs) && ts < currentTs) {
+      return res.status(202).json({
+        ok: true,
+        skipped: true,
+        reason: "stale uplink before current session",
+        deviceId,
+        collarId,
+        sessionId,
+        pointTs: ts,
+        sessionStartedAt: currentTs,
+      });
+    }
+
     const point = {
       lat,
       lng,
